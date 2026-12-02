@@ -1,0 +1,50 @@
+diff --git a/runtime/native/nvn/shader_compiler_ls.cpp b/runtime/native/nvn/shader_compiler_ls.cpp
+--- a/runtime/native/nvn/shader_compiler_ls.cpp
++++ b/runtime/native/nvn/shader_compiler_ls.cpp
+@@ -137,8 +137,8 @@
+             // storage buffer tables searched in a loop: Mesa inlines the written-out search into 100k instructions (Intel)
+             Shader::Backend::SPIRV::global_table_loop = flag("OOT_TABLE_LOOP", request.vendor_id == 0x8086);
+             // isnan as a test of the bits (AMD's older Windows shader compiler folds OpIsNan away): opt-in, OOT_NAN_BITS=1
+-            Shader::Backend::SPIRV::nan_bits = flag("OOT_NAN_BITS", false);
++            Shader::Backend::SPIRV::nan_bits = flag("OOT_NAN_BITS", request.vendor_id == 0x8086);
+         }
+         Shader::Ampere::native_matrix_multiply = stage == Stage::Compute;
+         Shader::Backend::SPIRV::mma_software = !native_mma; // (ProbeCooperativeMatrices)
+@@ -211,7 +211,10 @@
+     // (gathers nudged by 1/512 texel so the four texels picked at a texel's edge are the console's: shadow edges came out
+     // as dashed lines on AMD and Intel without it, Longshot's vk_vendor.h. OOT_GATHER_OFFSET=0|1)
+-    { const char* e = std::getenv("OOT_GATHER_OFFSET"); profile.need_gather_subpixel_offset = e && std::atoi(e) != 0; } // (opt-in until it has run on an AMD GPU here)
++    {
++        const char* e = std::getenv("OOT_GATHER_OFFSET");
++        profile.need_gather_subpixel_offset = e ? std::atoi(e) != 0 : (request.vendor_id == 0x8086);
++    }
+     // Subgroup operations in every stage including task and mesh (Shader::Stage 7/8; the profile's
+     // default 0x7F left them out): without them ballots/votes/shuffles fall back to single-lane
+     // results, so mesh programs computed their primitive count per lane (no grass drawn) and task
+diff --git a/runtime/native/nvn/vk.cpp b/runtime/native/nvn/vk.cpp
+--- a/runtime/native/nvn/vk.cpp
++++ b/runtime/native/nvn/vk.cpp
+@@ -135,7 +135,8 @@
+         vkGetPhysicalDeviceProperties2(vk.physical, &p2);
+         const bool can = have.subgroupSizeControl && (limits.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) && limits.minSubgroupSize <= 32 && limits.maxSubgroupSize >= 32;
+         const char* e = std::getenv("OOT_PIN_SUBGROUP");
+-        vk.pin_subgroup = can && (e ? std::atoi(e) != 0 : vk.subgroup_size != 32);
++        const bool is_intel = vk.properties.vendorID == 0x8086;
++        vk.pin_subgroup = can && (e ? std::atoi(e) != 0 : (vk.subgroup_size != 32 || is_intel));
+         vk.full_subgroups = vk.pin_subgroup && have.computeFullSubgroups;
+         // (the graphics stages the GPU can hold to 32 lanes too are: RDNA 2's fragment, task and mesh stages. The ones it
+         // cannot, its vertex stage, run at the device's size, and are translated for that: shader_compiler_ls.cpp)
+@@ -209,11 +210,11 @@
+     // AMD the zeroing of OoT's large local arrays went through scratch memory and faulted the GPU (Steam Deck: page
+     // faults and resets when new scenery came into view). OOT_LOCAL_ZERO=0/1 forces it.
+ #ifdef _WIN32
+-    if (!std::getenv("OOT_LOCAL_ZERO") && vk.properties.vendorID != 0x10DE) _putenv_s("OOT_LOCAL_ZERO", "0");
++    if (!std::getenv("OOT_LOCAL_ZERO") && vk.properties.vendorID != 0x10DE && vk.properties.vendorID != 0x8086) _putenv_s("OOT_LOCAL_ZERO", "0");
+     if (!std::getenv("OOT_LOCAL_CRS") && vk.properties.vendorID != 0x10DE) _putenv_s("OOT_LOCAL_CRS", "0");
+     if (!std::getenv("OOT_MESH_NOCULL") && vk.properties.vendorID != 0x10DE) _putenv_s("OOT_MESH_NOCULL", "1");
+ #else
+-    if (!std::getenv("OOT_LOCAL_ZERO") && vk.properties.vendorID != 0x10DE) setenv("OOT_LOCAL_ZERO", "0", 0);
++    if (!std::getenv("OOT_LOCAL_ZERO") && vk.properties.vendorID != 0x10DE && vk.properties.vendorID != 0x8086) setenv("OOT_LOCAL_ZERO", "0", 0);
+     if (!std::getenv("OOT_LOCAL_CRS") && vk.properties.vendorID != 0x10DE) setenv("OOT_LOCAL_CRS", "0", 0); // (shader_compiler.cpp)
+     // (the meshlet culling task shader's grid walk ran past the GPU timeout on the Steam Deck: oot_ir_passes.h)
+     if (!std::getenv("OOT_MESH_NOCULL") && vk.properties.vendorID != 0x10DE) setenv("OOT_MESH_NOCULL", "1", 0);
